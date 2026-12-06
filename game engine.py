@@ -319,10 +319,13 @@ if __name__ == "__main__":
     sensitivity = 0.0015
     looking = False
     clock = pygame.time.Clock()
-    corners = np.array(list(itertools.product((8, -8), (0, -0.5),(8, -8))), dtype="f4")
-    floor = Cuboid(ctx, prog_3d, corners, "floor", color=(0.2, 0.7, 1.0, 1.0))
+    floor_corners = np.array(list(itertools.product((8, -8), (0, -0.5),(8, -8))), dtype="f4")
+    floor = Cuboid(ctx, prog_3d, floor_corners, "floor", color=(0.2, 0.7, 1.0, 1.0))
+    cube_1_corners = np.array(list(itertools.product((1, -1), (1, 3),(1, -1))), dtype="f4")
+    cube_1 = Cuboid(ctx, prog_3d, cube_1_corners, "cube_1", color=(0, 0, 255, 1.0))
     cuboids = [
-        (floor, None)
+        (floor, None),
+        (cube_1, None)
     ]
     selected_label = None
     selected_anchor_world = None
