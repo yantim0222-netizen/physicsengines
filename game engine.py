@@ -31,13 +31,27 @@ def quad_to_triangles(quad):
     return [quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]
 
 class Cuboid:
-    def __init__(self, ctx, prog, corners, label="", color=(0.2, 0.7, 1.0, 1.0), edge_color=(0.05, 0.08, 0.12, 1.0)):
+    def __init__(
+            self,
+            ctx,
+            prog,
+            corners,
+            color=(0.5, 0.5, 0.5, 1.0),
+            edge_color=(0.0, 0.0, 0.0, 1.0),
+            model=None,
+            label=None,
+    ):
         self.ctx = ctx
         self.prog = prog
+        self.corners = np.asarray(corners, dtype="f4")
         self.color = color
         self.edge_color = edge_color
         self.label = label
-
+        self.model = (
+            np.asarray(model, dtype="f4")
+            if model is not None
+            else Matrix44.identity(dtype="f4")
+        )
         # Store corners immediately so everything else can access self.corners
         self.corners = np.asarray(corners, dtype="f4")
         self.local_min = np.min(self.corners, axis=0)
@@ -98,11 +112,18 @@ class Cuboid:
         edge_vbo = self.ctx.buffer(self.edge_vertices.tobytes())
         self.edge_vao = self.ctx.vertex_array(self.prog, [(edge_vbo, "3f", "in_pos")])
 
-    def draw(self, proj, view, model=None, is_selected=False, selected_edge_color=(1.0, 0.9, 0.1, 1.0)):
-        if model is None:
-            model = Matrix44.identity(dtype="f4")
-
-        mvp = (proj * view * model).astype("f4")
+    def draw(
+        self,
+        proj,
+        view,
+        model=None,
+        is_selected=False,
+        selected_edge_color=(1.0, 0.9, 0.1, 1.0),
+    ):
+        active_model = (
+            self.model if model is None else np.asarray(model, dtype="f4")
+        )
+        mvp = (proj * view * active_model).astype("f4")
         self.prog["u_mvp"].write(mvp.tobytes())
 
         self.ctx.polygon_offset = (1.0, 1.0)
@@ -113,8 +134,13 @@ class Cuboid:
         outline_col = selected_edge_color if is_selected else self.edge_color
         self.prog["u_color"].value = tuple(outline_col)
         self.edge_vao.render(moderngl.LINES)
-        #print("DRAW SEL:", getattr(self, "label", None), is_selected, outline_col)
 
+        # Extra highlight pass pulled slightly toward the camera when selected
+        if is_selected:
+            self.ctx.polygon_offset = (-1.0, -1.0)
+            self.prog["u_color"].value = tuple(selected_edge_color)
+            self.edge_vao.render(moderngl.LINES)
+            self.ctx.polygon_offset = (0.0, 0.0)
 def ray_hit_horizontal_plane(
     mx: float,
     my: float,
@@ -320,12 +346,12 @@ if __name__ == "__main__":
     looking = False
     clock = pygame.time.Clock()
     floor_corners = np.array(list(itertools.product((8, -8), (0, -0.5),(8, -8))), dtype="f4")
-    floor = Cuboid(ctx, prog_3d, floor_corners, "floor", color=(0.2, 0.7, 1.0, 1.0))
+    floor = Cuboid(ctx, prog_3d, floor_corners, color=(0.5, 0.5, 0.5, 1.0), label="floor")
     cube_1_corners = np.array(list(itertools.product((1, -1), (1, 3),(1, -1))), dtype="f4")
-    cube_1 = Cuboid(ctx, prog_3d, cube_1_corners, "cube_1", color=(0, 0, 255, 1.0))
+    cube_1 = Cuboid(ctx, prog_3d, cube_1_corners, color=(0.0, 0.0, 1.0, 0.5), label="cube 1")
     cuboids = [
-        (floor, None),
-        (cube_1, None)
+        floor,
+        cube_1
     ]
     selected_label = None
     selected_anchor_world = None
@@ -357,12 +383,10 @@ if __name__ == "__main__":
                 for item in cuboids:
                     if item is None:
                         continue
-                    cuboid, model = item
-                    label = getattr(cuboid, "label", "Cuboid")
+                    cuboid = item
                     is_sel = (selected_label is not None) and (getattr(cuboid, "label", None) == selected_label)
-                    cuboid.draw(proj, view, model=model, is_selected=is_sel)
-                    #label = getattr(cuboid, "label", "Cuboid")
-
+                    cuboid.draw(proj, view, model=cuboid.model, is_selected=is_sel)
+                    label = getattr(cuboid, "label", None)
                     if str(label).lower() == "floor":
                         hit = ray_hit_horizontal_plane(
                             mx, my, cam_pos, view, proj, WIDTH, HEIGHT,
@@ -438,26 +462,38 @@ if __name__ == "__main__":
         step = 1.0
         snap_x = math.floor(cam_pos[0] / step) * step
         snap_z = math.floor(cam_pos[2] / step) * step
-        grid_model = Matrix44.from_translation([snap_x, 0.0, snap_z], dtype="f4")
+        grid_model = Matrix44.from_translation([snap_x, -0.0001, snap_z], dtype="f4")
         grid_mvp = (proj * view * grid_model).astype("f4")
+        world_model = Matrix44.identity(dtype="f4")
+        world_mvp = (proj * view * world_model).astype("f4")
 
         # 1. Render 3D scene with depth test on
         ctx.enable(moderngl.DEPTH_TEST)
         ctx.clear(0.1, 0.1, 0.12, 1.0)
 
-        # Snapped ground grid
+        # 1. Ground grid (slightly below y=0 or drawn first)
         prog_3d["u_mvp"].write(grid_mvp.tobytes())
         prog_3d["u_color"].value = (0.25, 0.28, 0.34, 1.0)
         grid_vao.render(moderngl.LINES)
 
-        # Brighter world origin axes at (0, 0, 0)
-        prog_3d["u_mvp"].write(mvp.tobytes())
+        # 2. Origin axes
+        prog_3d["u_mvp"].write(world_mvp.tobytes())
         prog_3d["u_color"].value = (0.85, 0.90, 1.0, 1.0)
         origin_axes_vao.render(moderngl.LINES)
 
-        for cuboid, model in cuboids:
-            is_sel = (selected_label is not None) and (getattr(cuboid, "label", None) == selected_label)
-            cuboid.draw(proj, view, model=model, is_selected=is_sel)
+        # 3. Cuboids (each handles its own model, fill, and selection edge color)
+        for cuboid in cuboids:
+            if cuboid is None:
+                continue
+            is_sel = (selected_label is not None) and (
+                    getattr(cuboid, "label", None) == selected_label
+            )
+            cuboid.draw(proj, view, is_selected=is_sel)
+
+        ctx.disable(moderngl.DEPTH_TEST)
+        hud_tex.use(location=0)
+        prog_2d["u_tex"].value = 0
+        quad_vao.render(moderngl.TRIANGLES)
 
         hud_surface.fill((0, 0, 0, 0))
         pygame.draw.rect(hud_surface, (255, 255, 255), ((0, 0), (WIDTH, 40)), 0)
@@ -477,9 +513,5 @@ if __name__ == "__main__":
         flipped = pygame.transform.flip(hud_surface, False, True)
         hud_tex.write(pygame.image.tobytes(flipped, "RGBA"))
 
-        ctx.disable(moderngl.DEPTH_TEST)
-        hud_tex.use(location=0)
-        prog_2d["u_tex"].value = 0
-        quad_vao.render(moderngl.TRIANGLES)
 
         pygame.display.flip()
