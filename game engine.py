@@ -27,66 +27,62 @@ def build_origin_axes_vao(ctx, prog, extent=60.0):
     return ctx.vertex_array(prog, [(vbo, "3f", "in_pos")])
 
 def quad_to_triangles(quad):
-    # quad has 4 points in perimeter order: [p0, p1, p2, p3]
     return [quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]
+
 
 class Cuboid:
     def __init__(
-            self,
-            ctx,
-            prog,
-            corners,
-            color=(0.5, 0.5, 0.5, 1.0),
-            edge_color=(0.0, 0.0, 0.0, 1.0),
-            model=None,
-            label=None,
+        self,
+        ctx,
+        prog,
+        corners,
+        color=(0.2, 0.7, 1.0, 1.0),
+        edge_color=(0.05, 0.08, 0.12, 1.0),
+        model=None,
+        label=None,
     ):
         self.ctx = ctx
         self.prog = prog
         self.corners = np.asarray(corners, dtype="f4")
-        self.color = color
-        self.edge_color = edge_color
+        self.color = tuple(color)
+        self.edge_color = tuple(edge_color)
         self.label = label
         self.model = (
             np.asarray(model, dtype="f4")
             if model is not None
             else Matrix44.identity(dtype="f4")
         )
-        # Store corners immediately so everything else can access self.corners
-        self.corners = np.asarray(corners, dtype="f4")
-        self.local_min = np.min(self.corners, axis=0)
-        self.local_max = np.max(self.corners, axis=0)
 
         xs = self.corners[:, 0]
         ys = self.corners[:, 1]
         zs = self.corners[:, 2]
 
+        # (axis_values, plane_value, ccw_flag, outward_normal)
         face_specs = [
-            (zs, np.max(zs), True),
-            (zs, np.min(zs), False),
-            (xs, np.max(xs), True),
-            (xs, np.min(xs), False),
-            (ys, np.max(ys), False),
-            (ys, np.min(ys), True),
+            (zs, np.max(zs), True,  (0.0, 0.0, 1.0)),
+            (zs, np.min(zs), False, (0.0, 0.0, -1.0)),
+            (xs, np.max(xs), True,  (1.0, 0.0, 0.0)),
+            (xs, np.min(xs), False, (-1.0, 0.0, 0.0)),
+            (ys, np.max(ys), False, (0.0, 1.0, 0.0)),
+            (ys, np.min(ys), True,  (0.0, -1.0, 0.0)),
         ]
 
         tri_pts = []
-        for axis_vals, plane_val, ccw in face_specs:
+        norm_pts = []
+        for axis_vals, plane_val, ccw, normal in face_specs:
             face = self.corners[np.isclose(axis_vals, plane_val, atol=1e-5)]
             if len(face) != 4:
-                raise ValueError(f"Expected 4 corners on plane {plane_val}, got {len(face)}")
+                raise ValueError(
+                    f"Expected 4 corners on plane {plane_val}, got {len(face)}"
+                )
             order = [0, 1, 3, 2] if ccw else [0, 2, 3, 1]
             tri_pts.extend(quad_to_triangles(face[order]))
+            norm_pts.extend([normal] * 6)
 
         self.vertices = np.array(tri_pts, dtype="f4").flatten()
+        self.normals = np.array(norm_pts, dtype="f4").flatten()
 
-        if len(self.corners) == 0:
-            raise ValueError("Cuboid corners cannot be empty")
-
-        xs = self.corners[:, 0]
-        ys = self.corners[:, 1]
-        zs = self.corners[:, 2]
-
+        # General edge extraction for any box dimensions
         spans = {
             0: float(np.max(xs) - np.min(xs)),
             1: float(np.max(ys) - np.min(ys)),
@@ -104,13 +100,22 @@ class Cuboid:
                         edge_pts.append(self.corners[i])
                         edge_pts.append(self.corners[j])
 
-        self.edge_vertices = np.array(edge_pts, dtype="f4")
+        self.edge_vertices = np.array(edge_pts, dtype="f4").flatten()
 
         vbo = self.ctx.buffer(self.vertices.tobytes())
-        self.vao = self.ctx.vertex_array(self.prog, [(vbo, "3f", "in_pos")])
+        norm_vbo = self.ctx.buffer(self.normals.tobytes())
+        self.vao = self.ctx.vertex_array(
+            self.prog,
+            [
+                (vbo, "3f", "in_pos"),
+                (norm_vbo, "3f", "in_normal"),
+            ],
+        )
 
         edge_vbo = self.ctx.buffer(self.edge_vertices.tobytes())
-        self.edge_vao = self.ctx.vertex_array(self.prog, [(edge_vbo, "3f", "in_pos")])
+        self.edge_vao = self.ctx.vertex_array(
+            self.prog, [(edge_vbo, "3f", "in_pos")]
+        )
 
     def draw(
         self,
@@ -124,23 +129,25 @@ class Cuboid:
             self.model if model is None else np.asarray(model, dtype="f4")
         )
         mvp = (proj * view * active_model).astype("f4")
-        self.prog["u_mvp"].write(mvp.tobytes())
 
+        self.prog["u_mvp"].write(mvp.tobytes())
+        self.prog["u_model"].write(active_model.tobytes())
+        self.prog["u_light_dir"].value = (0.0, 1.0, 0.0)
+
+        # 1. Solid shaded faces (pushed back slightly so edges don't Z-fight)
         self.ctx.polygon_offset = (1.0, 1.0)
+        self.prog["u_shade_strength"].value = 1.0
         self.prog["u_color"].value = tuple(self.color)
         self.vao.render(moderngl.TRIANGLES)
 
+        # 2. Unshaded wireframe outline on top (yellow when selected)
         self.ctx.polygon_offset = (0.0, 0.0)
+        self.prog["u_shade_strength"].value = 0.0
         outline_col = selected_edge_color if is_selected else self.edge_color
         self.prog["u_color"].value = tuple(outline_col)
         self.edge_vao.render(moderngl.LINES)
 
-        # Extra highlight pass pulled slightly toward the camera when selected
-        if is_selected:
-            self.ctx.polygon_offset = (-1.0, -1.0)
-            self.prog["u_color"].value = tuple(selected_edge_color)
-            self.edge_vao.render(moderngl.LINES)
-            self.ctx.polygon_offset = (0.0, 0.0)
+
 def ray_hit_horizontal_plane(
     mx: float,
     my: float,
@@ -272,21 +279,34 @@ if __name__ == "__main__":
         vertex_shader="""
             #version 330
             in vec3 in_pos;
+            in vec3 in_normal;
+
             uniform mat4 u_mvp;
+            uniform mat4 u_model;
+            uniform vec3 u_light_dir;
+            uniform float u_shade_strength;
+
+            out float v_shade;
+
             void main() {
                 gl_Position = u_mvp * vec4(in_pos, 1.0);
+                vec3 world_norm = normalize(transpose(inverse(mat3(u_model))) * in_normal);
+                float ndotl = max(dot(world_norm, normalize(u_light_dir)), 0.0);
+                float lit = 0.45 + 0.55 * ndotl;
+                v_shade = mix(1.0, lit, u_shade_strength);
             }
         """,
         fragment_shader="""
             #version 330
+            in float v_shade;
             uniform vec4 u_color;
             out vec4 fragColor;
+
             void main() {
-                fragColor = u_color;
+                fragColor = vec4(u_color.rgb * v_shade, u_color.a);
             }
         """,
     )
-
     prog_2d = ctx.program(
         vertex_shader="""
             #version 330
@@ -454,24 +474,25 @@ if __name__ == "__main__":
 
         view = Matrix44.look_at(cam_pos, cam_pos + forward, world_up)
 
-        # World-space MVP for origin axes and cube at (0, 0, 0)
-        model = Matrix44.identity(dtype="f4")
-        mvp = (proj * view * model).astype("f4")
-
-        # Snapped MVP for ground grid following `cam_pos` by `step`
-        step = 1.0
-        snap_x = math.floor(cam_pos[0] / step) * step
-        snap_z = math.floor(cam_pos[2] / step) * step
-        grid_model = Matrix44.from_translation([snap_x, -0.0001, snap_z], dtype="f4")
-        grid_mvp = (proj * view * grid_model).astype("f4")
         world_model = Matrix44.identity(dtype="f4")
         world_mvp = (proj * view * world_model).astype("f4")
 
-        # 1. Render 3D scene with depth test on
+        # Snapped ground grid dropped slightly below y=0 so bottom edges stay clear
+        step = 1.0
+        snap_x = math.floor(cam_pos[0] / step) * step
+        snap_z = math.floor(cam_pos[2] / step) * step
+        grid_model = Matrix44.from_translation([snap_x, -0.002, snap_z], dtype="f4")
+        grid_mvp = (proj * view * grid_model).astype("f4")
+
         ctx.enable(moderngl.DEPTH_TEST)
         ctx.clear(0.1, 0.1, 0.12, 1.0)
 
-        # 1. Ground grid (slightly below y=0 or drawn first)
+        # Shared unlit defaults for grid and origin axes
+        prog_3d["u_model"].write(world_model.tobytes())
+        prog_3d["u_light_dir"].value = (0.5, 1.0, 0.7)
+        prog_3d["u_shade_strength"].value = 0.0
+
+        # 1. Ground grid
         prog_3d["u_mvp"].write(grid_mvp.tobytes())
         prog_3d["u_color"].value = (0.25, 0.28, 0.34, 1.0)
         grid_vao.render(moderngl.LINES)
@@ -481,15 +502,18 @@ if __name__ == "__main__":
         prog_3d["u_color"].value = (0.85, 0.90, 1.0, 1.0)
         origin_axes_vao.render(moderngl.LINES)
 
-        # 3. Cuboids (each handles its own model, fill, and selection edge color)
-        for cuboid in cuboids:
-            if cuboid is None:
-                continue
+        # 3. Cuboids: opaque first, semi-transparent after
+        valid_cuboids = [c for c in cuboids if c is not None]
+        opaque_cuboids = [c for c in valid_cuboids if c.color[3] >= 0.999]
+        transparent_cuboids = [c for c in valid_cuboids if c.color[3] < 0.999]
+
+        for cuboid in opaque_cuboids + transparent_cuboids:
             is_sel = (selected_label is not None) and (
                     getattr(cuboid, "label", None) == selected_label
             )
             cuboid.draw(proj, view, is_selected=is_sel)
 
+        # 4. 2D HUD overlay pass (keep DEPTH_TEST off only here)
         ctx.disable(moderngl.DEPTH_TEST)
         hud_tex.use(location=0)
         prog_2d["u_tex"].value = 0
