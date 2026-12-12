@@ -35,6 +35,7 @@ class Cuboid:
         self,
         ctx,
         prog,
+        prog_shadow,
         corners,
         color=(0.2, 0.7, 1.0, 1.0),
         edge_color=(0.05, 0.08, 0.12, 1.0),
@@ -43,6 +44,7 @@ class Cuboid:
     ):
         self.ctx = ctx
         self.prog = prog
+        self.prog_shadow = prog_shadow
         self.corners = np.asarray(corners, dtype="f4")
         self.color = tuple(color)
         self.edge_color = tuple(edge_color)
@@ -67,6 +69,8 @@ class Cuboid:
             (ys, np.min(ys), True,  (0.0, -1.0, 0.0)),
         ]
 
+
+
         tri_pts = []
         norm_pts = []
         for axis_vals, plane_val, ccw, normal in face_specs:
@@ -84,10 +88,11 @@ class Cuboid:
 
         # General edge extraction for any box dimensions
         spans = {
-            0: float(np.max(xs) - np.min(xs)),
-            1: float(np.max(ys) - np.min(ys)),
-            2: float(np.max(zs) - np.min(zs)),
+            0: float(np.max(xs)) - float(np.min(xs)),
+            1: float(np.max(ys)) - float(np.min(ys)),
+            2: float(np.max(zs)) - float(np.min(zs)),
         }
+
         edge_pts = []
         n = len(self.corners)
         for i in range(n):
@@ -104,6 +109,7 @@ class Cuboid:
 
         vbo = self.ctx.buffer(self.vertices.tobytes())
         norm_vbo = self.ctx.buffer(self.normals.tobytes())
+
         self.vao = self.ctx.vertex_array(
             self.prog,
             [
@@ -112,9 +118,15 @@ class Cuboid:
             ],
         )
 
+        self.shadow_vao = self.ctx.vertex_array(
+            prog_shadow,
+            [(vbo, "3f", "in_pos")],
+        )
+
         edge_vbo = self.ctx.buffer(self.edge_vertices.tobytes())
         self.edge_vao = self.ctx.vertex_array(
-            self.prog, [(edge_vbo, "3f", "in_pos")]
+            self.prog,
+            [(edge_vbo, "3f", "in_pos")],
         )
 
     def draw(
@@ -125,14 +137,16 @@ class Cuboid:
         is_selected=False,
         selected_edge_color=(1.0, 0.9, 0.1, 1.0),
     ):
+        raw_model = self.model if model is None else model
         active_model = (
-            self.model if model is None else np.asarray(model, dtype="f4")
+            Matrix44.identity(dtype="f4")
+            if raw_model is None
+            else np.asarray(raw_model, dtype="f4")
         )
         mvp = (proj * view * active_model).astype("f4")
 
         self.prog["u_mvp"].write(mvp.tobytes())
         self.prog["u_model"].write(active_model.tobytes())
-        self.prog["u_light_dir"].value = (0.0, 1.0, 0.0)
 
         # 1. Solid shaded faces (pushed back slightly so edges don't Z-fight)
         self.ctx.polygon_offset = (1.0, 1.0)
@@ -283,30 +297,106 @@ if __name__ == "__main__":
 
             uniform mat4 u_mvp;
             uniform mat4 u_model;
-            uniform vec3 u_light_dir;
-            uniform float u_shade_strength;
+            uniform mat4 u_light_space;
 
-            out float v_shade;
+            out vec3 v_world_pos;
+            out vec3 v_world_norm;
+            out vec4 v_light_pos;
 
             void main() {
+                vec4 world_pos = u_model * vec4(in_pos, 1.0);
+                v_world_pos = world_pos.xyz;
+                v_world_norm = normalize(transpose(inverse(mat3(u_model))) * in_normal);
+                v_light_pos = u_light_space * world_pos;
                 gl_Position = u_mvp * vec4(in_pos, 1.0);
-                vec3 world_norm = normalize(transpose(inverse(mat3(u_model))) * in_normal);
-                float ndotl = max(dot(world_norm, normalize(u_light_dir)), 0.0);
-                float lit = 0.45 + 0.55 * ndotl;
-                v_shade = mix(1.0, lit, u_shade_strength);
             }
         """,
         fragment_shader="""
             #version 330
-            in float v_shade;
+            in vec3 v_world_pos;
+            in vec3 v_world_norm;
+            in vec4 v_light_pos;
+
+            uniform sampler2D u_shadow_map;
             uniform vec4 u_color;
+            uniform vec3 u_light_dir;
+            uniform vec3 u_light_pos;
+            uniform float u_point_light;
+            uniform vec3 u_cam_pos;
+            uniform float u_shade_strength;
+
             out vec4 fragColor;
 
+            float calc_shadow(vec4 light_pos, vec3 N, vec3 L) {
+                if (dot(N, L) <= 0.0) {
+                    return 1.0;
+                }
+    
+                vec3 proj_coords = light_pos.xyz / max(light_pos.w, 1e-6);
+                proj_coords = proj_coords * 0.5 + 0.5;
+    
+                if (proj_coords.z > 1.0 || proj_coords.x < 0.0 || proj_coords.x > 1.0 ||
+                    proj_coords.y < 0.0 || proj_coords.y > 1.0) {
+                    return 1.0;
+                }
+    
+                float bias = max(0.012 * (1.0 - dot(N, L)), 0.004);
+                float shadow = 0.0;
+                vec2 texel_size = 1.0 / textureSize(u_shadow_map, 0);
+    
+                for (int x = -1; x <= 1; ++x) {
+                    for (int y = -1; y <= 1; ++y) {
+                        float closest_depth = texture(
+                            u_shadow_map,
+                            proj_coords.xy + vec2(x, y) * texel_size
+                        ).r;
+                        shadow += (proj_coords.z - bias > closest_depth) ? 0.0 : 1.0;
+                    }
+                }
+                return shadow / 9.0;
+            }
+
             void main() {
-                fragColor = vec4(u_color.rgb * v_shade, u_color.a);
+                if (u_shade_strength <= 0.001) {
+                    fragColor = u_color;
+                    return;
+                }
+
+                vec3 N = normalize(v_world_norm);
+                vec3 V = normalize(u_cam_pos - v_world_pos);
+
+                vec3 L;
+                float attenuation = 1.0;
+                float light_power = 0.65;
+                float vis = 1.0;
+
+                if (u_point_light > 0.5) {
+                    vec3 to_light = u_light_pos - v_world_pos;
+                    float dist = length(to_light);
+                    L = (dist > 1e-6) ? (to_light / dist) : N;
+                    attenuation = 1.0 / (1.0 + 0.04 * dist + 0.008 * dist * dist);
+                    light_power = 1.4 * attenuation;
+                    vis = calc_shadow(v_light_pos, N, L);
+                } else {
+                    L = normalize(u_light_dir);
+                    vis = calc_shadow(v_light_pos, N, L);
+                }
+
+                vec3 H = normalize(L + V);
+
+                float up_t = N.y * 0.5 + 0.5;
+                vec3 ambient_col = mix(vec3(0.28), vec3(0.52), up_t);
+
+                float diff = max(dot(N, L), 0.0);
+                float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.22;
+
+                vec3 lit_rgb = u_color.rgb * (ambient_col + vis * diff * light_power) + vec3(spec * vis * attenuation);
+                vec3 final_rgb = mix(u_color.rgb, lit_rgb, u_shade_strength);
+                fragColor = vec4(final_rgb, u_color.a);
             }
         """,
     )
+
     prog_2d = ctx.program(
         vertex_shader="""
             #version 330
@@ -329,7 +419,26 @@ if __name__ == "__main__":
         """,
     )
 
-    # Your existing cube `vao` and `edge_vao` go here...
+    shadow_size = 1024  # 512 or 1024 instead of 2048 for lower fill cost
+    shadow_depth = ctx.depth_texture((shadow_size, shadow_size))
+    shadow_depth.compare_func = "None"
+    shadow_fbo = ctx.framebuffer(depth_attachment=shadow_depth)
+
+
+    prog_shadow = ctx.program(
+        vertex_shader="""
+            #version 330
+            in vec3 in_pos;
+            uniform mat4 u_light_mvp;
+            void main() {
+                gl_Position = u_light_mvp * vec4(in_pos, 1.0);
+            }
+        """,
+        fragment_shader="""
+            #version 330
+            void main() {}
+        """,
+    )
 
 
 
@@ -366,9 +475,14 @@ if __name__ == "__main__":
     looking = False
     clock = pygame.time.Clock()
     floor_corners = np.array(list(itertools.product((8, -8), (0, -0.5),(8, -8))), dtype="f4")
-    floor = Cuboid(ctx, prog_3d, floor_corners, color=(0.5, 0.5, 0.5, 1.0), label="floor")
+    floor = Cuboid(ctx, prog_3d, prog_shadow, floor_corners, color=(0.5, 0.5, 0.5, 1.0), label="floor")
+    print(
+    floor.corners.min(axis=0),
+    floor.corners.max(axis=0),
+    floor.model
+    )
     cube_1_corners = np.array(list(itertools.product((1, -1), (1, 3),(1, -1))), dtype="f4")
-    cube_1 = Cuboid(ctx, prog_3d, cube_1_corners, color=(0.0, 0.0, 1.0, 0.5), label="cube 1")
+    cube_1 = Cuboid(ctx, prog_3d, prog_shadow, cube_1_corners, color=(0.0, 0.0, 1.0, 0.5), label="cube 1")
     cuboids = [
         floor,
         cube_1
@@ -378,13 +492,23 @@ if __name__ == "__main__":
     # Initialized before the loop so `view` is always defined
     view = Matrix44.look_at(cam_pos, cam_target, world_up)
 
+    camera_light = False
+    world_light_dir = np.array([0.5, 1.0, 0.7], dtype="f4")
+    world_light_dir /= np.linalg.norm(world_light_dir)
+
+    frame_count = 0
+    last_cam_pos = None
+
     while True:
         dt = clock.tick(60) / 1000.0
 
+        # 1. Events (Quit, Camera Light Toggle 'L', Right-Click Look, Left-Click Pick)
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 pygame.quit()
                 sys.exit()
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_l:
+                camera_light = not camera_light
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
                 looking = True
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 3:
@@ -394,35 +518,44 @@ if __name__ == "__main__":
                 yaw -= dx * sensitivity
                 pitch -= dy * sensitivity
                 pitch = max(-math.pi / 2 + 0.05, min(math.pi / 2 - 0.05, pitch))
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 mx, my = event.pos
-                best_dist = float("inf")
+                best_dist: float = float("inf")
                 selected_label = None
                 selected_anchor_world = None
 
-                for item in cuboids:
-                    if item is None:
-                        continue
-                    cuboid = item
-                    is_sel = (selected_label is not None) and (getattr(cuboid, "label", None) == selected_label)
-                    cuboid.draw(proj, view, model=cuboid.model, is_selected=is_sel)
+                for cuboid in [c for c in cuboids if c is not None]:
+                    active_model = np.asarray(cuboid.model, dtype="f4")
                     label = getattr(cuboid, "label", None)
+
                     if str(label).lower() == "floor":
                         hit = ray_hit_horizontal_plane(
-                            mx, my, cam_pos, view, proj, WIDTH, HEIGHT,
-                            plane_y=0.0, x_bounds=(-8.0, 8.0), z_bounds=(-8.0, 8.0)
+                            float(mx),
+                            float(my),
+                            cam_pos,
+                            view,
+                            proj,
+                            WIDTH,
+                            HEIGHT,
+                            plane_y=0.0,
+                            x_bounds=(-8.0, 8.0),
+                            z_bounds=(-8.0, 8.0),
                         )
                         if hit is None:
                             continue
                         center_world = hit
                     else:
-                        world_corners = corners_to_world(cuboid.corners, model)
+                        world_corners = corners_to_world(cuboid.corners, active_model)
                         screen_pts = [
                             world_to_screen(corner, view, proj, WIDTH, HEIGHT)
                             for corner in world_corners
                         ]
-                        valid_pts = [p for p in screen_pts if p is not None]
-                        if not (len(valid_pts) >= 3 and point_in_polygon_2d(mx, my, valid_pts)):
+                        valid_pts: list[tuple[float | int, float | int]] = [
+                            (float(p[0]), float(p[1]))
+                            for p in screen_pts
+                            if p is not None
+                        ]
+                        if not (len(valid_pts) >= 3 and point_in_polygon_2d(float(mx), float(my), valid_pts)):
                             continue
                         center_world = np.asarray(np.mean(world_corners, axis=0), dtype="f4").reshape(3)
 
@@ -432,6 +565,8 @@ if __name__ == "__main__":
                         best_dist = dist
                         selected_label = label
                         selected_anchor_world = center_world
+
+        # 2. Camera Vectors, Movement & View Matrix
         cos_p = math.cos(pitch)
         forward = np.array([
             cos_p * math.cos(yaw),
@@ -474,68 +609,162 @@ if __name__ == "__main__":
 
         view = Matrix44.look_at(cam_pos, cam_pos + forward, world_up)
 
-        world_model = Matrix44.identity(dtype="f4")
-        world_mvp = (proj * view * world_model).astype("f4")
+        if camera_light:
+            # Over-the-shoulder light attached to cam_pos so walking/strafing shifts shadows
+            cam_arr = np.asarray(cam_pos, dtype="f4").reshape(3)
+            shoulder_light_pos = cam_arr + np.array([0.0, 2.5, 0.0], dtype="f4")
 
-        # Snapped ground grid dropped slightly below y=0 so bottom edges stay clear
-        step = 1.0
-        snap_x = math.floor(cam_pos[0] / step) * step
-        snap_z = math.floor(cam_pos[2] / step) * step
-        grid_model = Matrix44.from_translation([snap_x, -0.002, snap_z], dtype="f4")
-        grid_mvp = (proj * view * grid_model).astype("f4")
+            # Aim toward scene center (or ahead of camera) so walking around shifts shadow angles
+            target_pt = np.array([0.0, 0.0, 0.0], dtype="f4")
+            to_target = target_pt - shoulder_light_pos
+            dist_t = float(np.linalg.norm(to_target))
+            dir_to_scene = (
+                (to_target / dist_t).astype("f4")
+                if dist_t > 1e-6
+                else np.array([0.0, -0.5, -0.866], dtype="f4")
+            )
 
+            up_vec = (
+                np.array([0.0, 0.0, 1.0], dtype="f4")
+                if abs(float(dir_to_scene[1])) > 0.99
+                else np.array([0.0, 1.0, 0.0], dtype="f4")
+            )
+
+            half_extent = 15.0
+            light_view = Matrix44.look_at(shoulder_light_pos, target_pt, up_vec, dtype="f4")
+            light_proj = Matrix44.orthogonal_projection(
+                -half_extent, half_extent, -half_extent, half_extent, 0.5, 60.0, dtype="f4"
+            )
+            light_space = (light_proj * light_view).astype("f4")
+            active_light_pos = shoulder_light_pos
+        else:
+            dir_vec = np.asarray(world_light_dir, dtype="f4")
+            ld_len = float(np.linalg.norm(dir_vec))
+            active_light_dir = (
+                (dir_vec / ld_len).astype("f4")
+                if ld_len > 1e-6
+                else np.array([0.5, 1.0, 0.7], dtype="f4")
+            )
+            active_light_dir /= float(np.linalg.norm(active_light_dir))
+
+            up_vec = (
+                np.array([0.0, 0.0, 1.0], dtype="f4")
+                if abs(float(active_light_dir[1])) > 0.99
+                else np.array([0.0, 1.0, 0.0], dtype="f4")
+            )
+
+            half_extent = 15.0
+            light_pos = (active_light_dir * 20.0).astype("f4")
+            light_view = Matrix44.look_at(light_pos, [0.0, 0.0, 0.0], up_vec, dtype="f4")
+            light_proj = Matrix44.orthogonal_projection(
+                -half_extent, half_extent, -half_extent, half_extent, 1.0, 60.0, dtype="f4"
+            )
+            light_space = (light_proj * light_view).astype("f4")
+            active_light_pos = np.asarray(cam_pos, dtype="f4").reshape(3)
+
+
+
+        valid_cuboids = [c for c in cuboids if c is not None]
+
+        frame_count += 1
+
+        cam_pos_arr = np.asarray(cam_pos, dtype="f4").reshape(3)
+        cam_moved = (last_cam_pos is None) or (float(np.linalg.norm(cam_pos_arr - last_cam_pos)) > 1e-4)
+        need_shadow_update = cam_moved or (frame_count % 2 == 0)
+
+        if need_shadow_update:
+            last_cam_pos = cam_pos_arr.copy()
+            shadow_fbo.use()
+            ctx.viewport = (0, 0, shadow_size, shadow_size)
+            ctx.enable(moderngl.DEPTH_TEST)
+            ctx.clear(depth=1.0)
+
+            for cuboid in valid_cuboids:
+                raw_model = cuboid.model
+                active_model = (
+                    Matrix44.identity(dtype="f4")
+                    if raw_model is None
+                    else np.asarray(raw_model, dtype="f4")
+                )
+                light_mvp = (light_space * active_model).astype("f4")
+                prog_shadow["u_light_mvp"].write(light_mvp.tobytes())
+                cuboid.shadow_vao.render(moderngl.TRIANGLES)
+
+        # 3. Pass 1: Shadow Depth Map
+        shadow_fbo.use()
+        ctx.viewport = (0, 0, shadow_size, shadow_size)
+        ctx.enable(moderngl.DEPTH_TEST)
+        ctx.clear(depth=1.0)
+
+        for cuboid in valid_cuboids:
+            active_model = np.asarray(cuboid.model, dtype="f4")
+            light_mvp = (light_space * active_model).astype("f4")
+            prog_shadow["u_light_mvp"].write(light_mvp.tobytes())
+            cuboid.shadow_vao.render(moderngl.TRIANGLES)
+
+        # 4. Pass 2: Main 3D Scene
+        ctx.screen.use()
+        ctx.viewport = (0, 0, WIDTH, HEIGHT)
         ctx.enable(moderngl.DEPTH_TEST)
         ctx.clear(0.1, 0.1, 0.12, 1.0)
 
-        # Shared unlit defaults for grid and origin axes
-        prog_3d["u_model"].write(world_model.tobytes())
-        prog_3d["u_light_dir"].value = (0.5, 1.0, 0.7)
-        prog_3d["u_shade_strength"].value = 0.0
+        shadow_depth.use(location=1)
+        prog_3d["u_shadow_map"].value = 1
+        prog_3d["u_light_space"].write(light_space.tobytes())
+        prog_3d["u_light_dir"].value = tuple(active_light_dir)
+        prog_3d["u_cam_pos"].value = tuple(cam_pos)
+        prog_3d["u_light_pos"].value = tuple(np.asarray(cam_pos, dtype="f4").reshape(3))
+        prog_3d["u_point_light"].value = 1.0 if camera_light else 0.0
+        prog_3d["u_light_pos"].value = tuple(active_light_pos)
 
-        # 1. Ground grid
+        step = 1.0
+        snap_x = math.floor(cam_pos[0] / step) * step
+        snap_z = math.floor(cam_pos[2] / step) * step
+        grid_model = Matrix44.from_translation([snap_x, 0.0, snap_z], dtype="f4")
+        grid_mvp = (proj * view * grid_model).astype("f4")
+
         prog_3d["u_mvp"].write(grid_mvp.tobytes())
+        prog_3d["u_shade_strength"].value = 0.0
         prog_3d["u_color"].value = (0.25, 0.28, 0.34, 1.0)
         grid_vao.render(moderngl.LINES)
 
-        # 2. Origin axes
+        # Restore world MVP for origin axes (if you draw them) and cuboids
+        world_mvp = (proj * view * Matrix44.identity(dtype="f4")).astype("f4")
         prog_3d["u_mvp"].write(world_mvp.tobytes())
-        prog_3d["u_color"].value = (0.85, 0.90, 1.0, 1.0)
-        origin_axes_vao.render(moderngl.LINES)
 
-        # 3. Cuboids: opaque first, semi-transparent after
-        valid_cuboids = [c for c in cuboids if c is not None]
+        # Opaque cuboids first, then transparent cuboids
         opaque_cuboids = [c for c in valid_cuboids if c.color[3] >= 0.999]
         transparent_cuboids = [c for c in valid_cuboids if c.color[3] < 0.999]
 
         for cuboid in opaque_cuboids + transparent_cuboids:
-            is_sel = (selected_label is not None) and (
-                    getattr(cuboid, "label", None) == selected_label
-            )
-            cuboid.draw(proj, view, is_selected=is_sel)
+            is_sel = (selected_label is not None) and (getattr(cuboid, "label", None) == selected_label)
+            cuboid.draw(proj, view, model=cuboid.model, is_selected=is_sel)
 
-        # 4. 2D HUD overlay pass (keep DEPTH_TEST off only here)
-        ctx.disable(moderngl.DEPTH_TEST)
-        hud_tex.use(location=0)
-        prog_2d["u_tex"].value = 0
-        quad_vao.render(moderngl.TRIANGLES)
-
+        # 5. Pass 3: 2D HUD Overlay
         hud_surface.fill((0, 0, 0, 0))
         pygame.draw.rect(hud_surface, (255, 255, 255), ((0, 0), (WIDTH, 40)), 0)
         pygame.draw.rect(hud_surface, (0, 0, 0), ((0, 0), (WIDTH, 40)), 2)
         info = (
             f"Pos: ({cam_pos[0]:.2f}, {cam_pos[1]:.2f}, {cam_pos[2]:.2f})  "
-            f"Yaw: {math.degrees(yaw):.1f} deg  Pitch: {math.degrees(pitch):.1f} deg"
+            f"Yaw: {math.degrees(yaw):.1f} deg  Pitch: {math.degrees(pitch):.1f} deg  "
+            f"Light: {'Camera' if camera_light else 'World'}  "
+            f"selected: {selected_label}"
         )
-        hud_surface.blit(font.render(info, True, (255, 255, 255)), (600, 730))
+        hud_surface.blit(font.render(info, True, (0, 0, 0)), (16, 12))
+
         if selected_label is not None and selected_anchor_world is not None:
             label_pos = world_to_screen(selected_anchor_world, view, proj, WIDTH, HEIGHT)
             if label_pos is not None:
                 lx, ly = int(label_pos[0]), int(label_pos[1])
-                text_surf = font.render(selected_label, True, (255, 255, 255), (20, 20, 25))
+                text_surf = font.render(str(selected_label), True, (255, 255, 0), (20, 20, 25))
                 hud_surface.blit(text_surf, (lx, ly))
 
         flipped = pygame.transform.flip(hud_surface, False, True)
         hud_tex.write(pygame.image.tobytes(flipped, "RGBA"))
 
+        ctx.disable(moderngl.DEPTH_TEST)
+        hud_tex.use(location=0)
+        prog_2d["u_tex"].value = 0
+        quad_vao.render(moderngl.TRIANGLES)
 
         pygame.display.flip()
