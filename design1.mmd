@@ -1,0 +1,51 @@
+flowchart BT
+
+    subgraph examples
+        direction BT
+        boss(["boss"])
+        worker(["worker"])
+        worker -->|worker - fully controlled by -> boss| boss
+        worker2(["worker"])
+        rank(["higher rank"])
+        worker2 --o|worker - some controlled by -o higher rank| rank
+        worker3(["worker"])
+        rank2(["higher rank"])
+        worker3 -.->|requirements to rank up| rank2
+        worker4(["worker"])
+        monitor(["monitor"])
+        worker4 -.-o|worker info - -> monitor| monitor
+    end
+
+    people["<div style='width:240px; text-align:center; box-sizing:border-box;'>People</div>"]
+    examples ~~~ people
+
+    subgraph management["management(M)"]
+        direction BT
+        MIIS(["MIIS<br/>MIIS{number}"])
+        MSEIIT(["MSEIIT<br/>MSEIIT{number}"])
+        MSOIIT(["MSOIIT<br/>MSOIITT{number}"])
+        MFIIT(["MFIIT<br/>MFIIT{number}"])
+        MIIS -.->|decider choose| MSEIIT
+        MIIS -.->|decider choose| MSOIIT
+        MIIS -.->|decider choose| MFIIT
+    end
+
+    subgraph selling["selling(SE)"]
+        direction BT
+        SEIIS(["SEIIS<br/>SEIIS{number}"])
+    end
+
+    subgraph sourcing["sourcing(so)"]
+        direction BT
+        SOIIS(["SOIIS<br/>SOIIS{number}"])
+    end
+
+    subgraph cash_flow ["cash flow(F)"]
+        direction BT
+        FIIS(["FIIS<br/>FIIS{number}"])
+    end
+
+    people -.->|passed interview + decider choose| MIIS
+    people -.->|passed interview + decider choose| SEIIS
+    people -.->|passed interview + decider choose| SOIIS
+    people -.->|passed interview + decider choose| FIIS

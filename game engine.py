@@ -16,15 +16,17 @@ def build_grid_vao(ctx, prog, half_size=60.0, step=1.0):
     vbo = ctx.buffer(np.array(lines, dtype="f4").tobytes())
     return ctx.vertex_array(prog, [(vbo, "3f", "in_pos")])
 
+
 def build_origin_axes_vao(ctx, prog, extent=60.0):
     y_eps = 0.001
     lines = np.array([
-        -extent, y_eps, 0.0,    extent, y_eps, 0.0,
-         0.0, -extent, 0.0,     0.0,  extent, 0.0,
-         0.0, y_eps, -extent,    0.0, y_eps,  extent,
+        -extent, y_eps, 0.0, extent, y_eps, 0.0,
+        0.0, -extent, 0.0, 0.0, extent, 0.0,
+        0.0, y_eps, -extent, 0.0, y_eps, extent,
     ], dtype="f4")
     vbo = ctx.buffer(lines.tobytes())
     return ctx.vertex_array(prog, [(vbo, "3f", "in_pos")])
+
 
 def quad_to_triangles(quad):
     return [quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]
@@ -32,15 +34,15 @@ def quad_to_triangles(quad):
 
 class Cuboid:
     def __init__(
-        self,
-        ctx,
-        prog,
-        prog_shadow,
-        corners,
-        color=(0.2, 0.7, 1.0, 1.0),
-        edge_color=(0.05, 0.08, 0.12, 1.0),
-        model=None,
-        label=None,
+            self,
+            ctx,
+            prog,
+            prog_shadow,
+            corners,
+            color=(0.2, 0.7, 1.0, 1.0),
+            edge_color=(0.05, 0.08, 0.12, 1.0),
+            model=None,
+            label=None,
     ):
         self.ctx = ctx
         self.prog = prog
@@ -61,15 +63,13 @@ class Cuboid:
 
         # (axis_values, plane_value, ccw_flag, outward_normal)
         face_specs = [
-            (zs, np.max(zs), True,  (0.0, 0.0, 1.0)),
+            (zs, np.max(zs), True, (0.0, 0.0, 1.0)),
             (zs, np.min(zs), False, (0.0, 0.0, -1.0)),
-            (xs, np.max(xs), True,  (1.0, 0.0, 0.0)),
+            (xs, np.max(xs), True, (1.0, 0.0, 0.0)),
             (xs, np.min(xs), False, (-1.0, 0.0, 0.0)),
             (ys, np.max(ys), False, (0.0, 1.0, 0.0)),
-            (ys, np.min(ys), True,  (0.0, -1.0, 0.0)),
+            (ys, np.min(ys), True, (0.0, -1.0, 0.0)),
         ]
-
-
 
         tri_pts = []
         norm_pts = []
@@ -130,12 +130,12 @@ class Cuboid:
         )
 
     def draw(
-        self,
-        proj,
-        view,
-        model=None,
-        is_selected=False,
-        selected_edge_color=(1.0, 0.9, 0.1, 1.0),
+            self,
+            proj,
+            view,
+            model=None,
+            is_selected=False,
+            selected_edge_color=(1.0, 0.9, 0.1, 1.0),
     ):
         raw_model = self.model if model is None else model
         active_model = (
@@ -163,16 +163,16 @@ class Cuboid:
 
 
 def ray_hit_horizontal_plane(
-    mx: float,
-    my: float,
-    cam_pos,
-    view,
-    proj,
-    width: int,
-    height: int,
-    plane_y: float = 0.0,
-    x_bounds: tuple[float, float] | None = (-8.0, 8.0),
-    z_bounds: tuple[float, float] | None = (-8.0, 8.0),
+        mx: float,
+        my: float,
+        cam_pos,
+        view,
+        proj,
+        width: int,
+        height: int,
+        plane_y: float = 0.0,
+        x_bounds: tuple[float, float] | None = (-8.0, 8.0),
+        z_bounds: tuple[float, float] | None = (-8.0, 8.0),
 ) -> np.ndarray | None:
     if width <= 0 or height <= 0:
         return None
@@ -220,6 +220,7 @@ def ray_hit_horizontal_plane(
 
     return hit
 
+
 def normalize_model_matrix(model):
     if model is None:
         return Matrix44.identity(dtype="f4")
@@ -230,6 +231,7 @@ def normalize_model_matrix(model):
         return arr
     raise ValueError(f"Expected model to be None, a (3,) translation, or a (4,4) matrix, got shape {arr.shape}")
 
+
 def corners_to_world(corners, model=None):
     corners_arr = np.asarray(corners, dtype="f4")
     model_mat = normalize_model_matrix(model)
@@ -237,6 +239,7 @@ def corners_to_world(corners, model=None):
     homogeneous = np.hstack([corners_arr, ones])
     world_h = homogeneous @ model_mat
     return world_h[:, :3]
+
 
 def world_to_screen(world_pos, view, proj, width, height):
     # world_pos: (x, y, z)
@@ -249,6 +252,7 @@ def world_to_screen(world_pos, view, proj, width, height):
     sy = (1.0 - (ndc_y * 0.5 + 0.5)) * height  # Top-left origin (like Pygame/window coords)
     return sx, sy
 
+
 def point_in_polygon_2d(mx: float, my: float, poly: list[tuple[float, float]]) -> bool:
     n = len(poly)
     if n < 3:
@@ -260,18 +264,21 @@ def point_in_polygon_2d(mx: float, my: float, poly: list[tuple[float, float]]) -
         xi, yi = poly[i]
         xj, yj = poly[j]
         intersect = ((yi > py) != (yj > py)) and (
-            px < (xj - xi) * (py - yi) / ((yj - yi) if abs(yj - yi) > 1e-9 else 1e-9) + xi
+                px < (xj - xi) * (py - yi) / ((yj - yi) if abs(yj - yi) > 1e-9 else 1e-9) + xi
         )
         if intersect:
             inside = not inside
         j = i
     return inside
 
+
 def translate(tx, ty, tz):
-     return Matrix44.from_translation([tx, ty, tz], dtype="f4")
+    return Matrix44.from_translation([tx, ty, tz], dtype="f4")
+
 
 def scale(sx, sy, sz):
     return Matrix44.from_scale([sx, sy, sz], dtype="f4")
+
 
 def rotate(rx, ry, rz):
     rdx = Matrix44.from_x_rotation(math.radians(rx), dtype="f4")  # 20° around X
@@ -279,6 +286,7 @@ def rotate(rx, ry, rz):
     rdz = Matrix44.from_z_rotation(math.radians(rz), dtype="f4")  # 10° around Z
 
     return (rdz * rdy * rdx).astype("f4")
+
 
 if __name__ == "__main__":
     pygame.init()
@@ -318,6 +326,8 @@ if __name__ == "__main__":
             in vec4 v_light_pos;
 
             uniform sampler2D u_shadow_map;
+            uniform sampler2D u_trans_depth_map;  // nearest translucent surface depth (from light)
+            uniform sampler2D u_trans_map;        // light let through there (1 - alpha)
             uniform vec4 u_color;
             uniform vec3 u_light_dir;
             uniform vec3 u_light_pos;
@@ -331,19 +341,19 @@ if __name__ == "__main__":
                 if (dot(N, L) <= 0.0) {
                     return 1.0;
                 }
-    
+
                 vec3 proj_coords = light_pos.xyz / max(light_pos.w, 1e-6);
                 proj_coords = proj_coords * 0.5 + 0.5;
-    
+
                 if (proj_coords.z > 1.0 || proj_coords.x < 0.0 || proj_coords.x > 1.0 ||
                     proj_coords.y < 0.0 || proj_coords.y > 1.0) {
                     return 1.0;
                 }
-    
+
                 float bias = max(0.012 * (1.0 - dot(N, L)), 0.004);
                 float shadow = 0.0;
                 vec2 texel_size = 1.0 / textureSize(u_shadow_map, 0);
-    
+
                 for (int x = -1; x <= 1; ++x) {
                     for (int y = -1; y <= 1; ++y) {
                         float closest_depth = texture(
@@ -354,6 +364,31 @@ if __name__ == "__main__":
                     }
                 }
                 return shadow / 9.0;
+            }
+
+            // How much light gets through translucent cubes: 1.0 = no tint, 0.0 = fully blocked
+            float calc_transmit(vec4 light_pos, vec3 N, vec3 L) {
+                vec3 proj_coords = light_pos.xyz / max(light_pos.w, 1e-6);
+                proj_coords = proj_coords * 0.5 + 0.5;
+
+                if (proj_coords.z > 1.0 || proj_coords.x < 0.0 || proj_coords.x > 1.0 ||
+                    proj_coords.y < 0.0 || proj_coords.y > 1.0) {
+                    return 1.0;
+                }
+
+                float bias = max(0.012 * (1.0 - max(dot(N, L), 0.0)), 0.004);
+                float transmit = 0.0;
+                vec2 texel_size = 1.0 / textureSize(u_trans_map, 0);
+
+                for (int x = -1; x <= 1; ++x) {
+                    for (int y = -1; y <= 1; ++y) {
+                        vec2 uv = proj_coords.xy + vec2(x, y) * texel_size;
+                        float trans_depth = texture(u_trans_depth_map, uv).r;
+                        // Only tint fragments that are behind the translucent surface
+                        transmit += (proj_coords.z - bias > trans_depth) ? texture(u_trans_map, uv).r : 1.0;
+                    }
+                }
+                return transmit / 9.0;
             }
 
             void main() {
@@ -381,6 +416,8 @@ if __name__ == "__main__":
                     L = normalize(u_light_dir);
                     vis = calc_shadow(v_light_pos, N, L);
                 }
+                // Translucent casters dim the light by their opacity instead of blocking it
+                vis *= calc_transmit(v_light_pos, N, L);
 
                 vec3 H = normalize(L + V);
 
@@ -424,6 +461,13 @@ if __name__ == "__main__":
     shadow_depth.compare_func = "None"
     shadow_fbo = ctx.framebuffer(depth_attachment=shadow_depth)
 
+    # Second shadow map just for translucent cubes:
+    # colour = how much light passes through (1 - alpha), depth = where that surface is
+    trans_tex = ctx.texture((shadow_size, shadow_size), 1)
+    trans_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+    trans_depth = ctx.depth_texture((shadow_size, shadow_size))
+    trans_depth.compare_func = "None"
+    trans_fbo = ctx.framebuffer(color_attachments=[trans_tex], depth_attachment=trans_depth)
 
     prog_shadow = ctx.program(
         vertex_shader="""
@@ -436,12 +480,14 @@ if __name__ == "__main__":
         """,
         fragment_shader="""
             #version 330
-            void main() {}
+            uniform float u_opacity;
+            out vec4 fragColor;
+            void main() {
+                // Only used by the translucent pass; the opaque pass has no colour attachment
+                fragColor = vec4(1.0 - u_opacity);
+            }
         """,
     )
-
-
-
 
     grid_vao = build_grid_vao(ctx, prog_3d, half_size=10.0, step=1.0)
     origin_axes_vao = build_origin_axes_vao(ctx, prog_3d, extent=60.0)
@@ -452,12 +498,12 @@ if __name__ == "__main__":
     hud_tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
 
     quad_verts = np.array([
-        -1.0, -1.0,  0.0, 0.0,
-         1.0, -1.0,  1.0, 0.0,
-         1.0,  1.0,  1.0, 1.0,
-        -1.0, -1.0,  0.0, 0.0,
-         1.0,  1.0,  1.0, 1.0,
-        -1.0,  1.0,  0.0, 1.0,
+        -1.0, -1.0, 0.0, 0.0,
+        1.0, -1.0, 1.0, 0.0,
+        1.0, 1.0, 1.0, 1.0,
+        -1.0, -1.0, 0.0, 0.0,
+        1.0, 1.0, 1.0, 1.0,
+        -1.0, 1.0, 0.0, 1.0,
     ], dtype="f4")
     quad_vao = ctx.vertex_array(
         prog_2d,
@@ -474,18 +520,21 @@ if __name__ == "__main__":
     sensitivity = 0.0015
     looking = False
     clock = pygame.time.Clock()
-    floor_corners = np.array(list(itertools.product((8, -8), (0, -0.5),(8, -8))), dtype="f4")
+    floor_corners = np.array(list(itertools.product((8, -8), (0, -0.5), (8, -8))), dtype="f4")
     floor = Cuboid(ctx, prog_3d, prog_shadow, floor_corners, color=(0.5, 0.5, 0.5, 1.0), label="floor")
     print(
-    floor.corners.min(axis=0),
-    floor.corners.max(axis=0),
-    floor.model
+        floor.corners.min(axis=0),
+        floor.corners.max(axis=0),
+        floor.model
     )
-    cube_1_corners = np.array(list(itertools.product((1, -1), (1, 3),(1, -1))), dtype="f4")
+    cube_1_corners = np.array(list(itertools.product((1, -1), (1, 3), (1, -1))), dtype="f4")
     cube_1 = Cuboid(ctx, prog_3d, prog_shadow, cube_1_corners, color=(0.0, 0.0, 1.0, 0.5), label="cube 1")
+    cube_2_corners = np.array(list(itertools.product((4, 2), (0, 2), (1, -1))), dtype="f4")
+    cube_2 = Cuboid(ctx, prog_3d, prog_shadow, cube_2_corners, color=(1.0, 0.3, 0.1, 1.0), label="cube 2")
     cuboids = [
         floor,
-        cube_1
+        cube_1,
+        cube_2
     ]
     selected_label = None
     selected_anchor_world = None
@@ -662,9 +711,10 @@ if __name__ == "__main__":
             light_space = (light_proj * light_view).astype("f4")
             active_light_pos = np.asarray(cam_pos, dtype="f4").reshape(3)
 
-
-
         valid_cuboids = [c for c in cuboids if c is not None]
+        # Opaque cubes block light fully; translucent ones only dim it
+        opaque_cuboids = [c for c in valid_cuboids if c.color[3] >= 0.999]
+        transparent_cuboids = [c for c in valid_cuboids if c.color[3] < 0.999]
 
         frame_count += 1
 
@@ -679,7 +729,7 @@ if __name__ == "__main__":
             ctx.enable(moderngl.DEPTH_TEST)
             ctx.clear(depth=1.0)
 
-            for cuboid in valid_cuboids:
+            for cuboid in opaque_cuboids:
                 raw_model = cuboid.model
                 active_model = (
                     Matrix44.identity(dtype="f4")
@@ -696,11 +746,27 @@ if __name__ == "__main__":
         ctx.enable(moderngl.DEPTH_TEST)
         ctx.clear(depth=1.0)
 
-        for cuboid in valid_cuboids:
+        prog_shadow["u_opacity"].value = 1.0
+        for cuboid in opaque_cuboids:
             active_model = np.asarray(cuboid.model, dtype="f4")
             light_mvp = (light_space * active_model).astype("f4")
             prog_shadow["u_light_mvp"].write(light_mvp.tobytes())
             cuboid.shadow_vao.render(moderngl.TRIANGLES)
+
+        # 3b. Translucent shadow map: store (1 - alpha) of the translucent surface nearest the light.
+        # Starts white (1.0 = all light gets through). MIN blending keeps the darkest value,
+        # so a cube's front and back faces don't double the shadow.
+        trans_fbo.use()
+        ctx.viewport = (0, 0, shadow_size, shadow_size)
+        ctx.clear(1.0, 1.0, 1.0, 1.0, depth=1.0)
+        ctx.blend_equation = moderngl.MIN
+        for cuboid in transparent_cuboids:
+            active_model = np.asarray(cuboid.model, dtype="f4")
+            light_mvp = (light_space * active_model).astype("f4")
+            prog_shadow["u_light_mvp"].write(light_mvp.tobytes())
+            prog_shadow["u_opacity"].value = float(cuboid.color[3])
+            cuboid.shadow_vao.render(moderngl.TRIANGLES)
+        ctx.blend_equation = moderngl.FUNC_ADD
 
         # 4. Pass 2: Main 3D Scene
         ctx.screen.use()
@@ -710,6 +776,10 @@ if __name__ == "__main__":
 
         shadow_depth.use(location=1)
         prog_3d["u_shadow_map"].value = 1
+        trans_depth.use(location=2)
+        prog_3d["u_trans_depth_map"].value = 2
+        trans_tex.use(location=3)
+        prog_3d["u_trans_map"].value = 3
         prog_3d["u_light_space"].write(light_space.tobytes())
         prog_3d["u_light_dir"].value = tuple(active_light_dir)
         prog_3d["u_cam_pos"].value = tuple(cam_pos)
@@ -733,9 +803,6 @@ if __name__ == "__main__":
         prog_3d["u_mvp"].write(world_mvp.tobytes())
 
         # Opaque cuboids first, then transparent cuboids
-        opaque_cuboids = [c for c in valid_cuboids if c.color[3] >= 0.999]
-        transparent_cuboids = [c for c in valid_cuboids if c.color[3] < 0.999]
-
         for cuboid in opaque_cuboids + transparent_cuboids:
             is_sel = (selected_label is not None) and (getattr(cuboid, "label", None) == selected_label)
             cuboid.draw(proj, view, model=cuboid.model, is_selected=is_sel)
